@@ -61,6 +61,8 @@ __aicore__ inline void RunSide(
     kernel.dA_gm = reinterpret_cast<uint64_t>(dA);
     kernel.dBias_gm = reinterpret_cast<uint64_t>(dBias);
 #ifdef __DAV_C310_VEC__
+    // Zero the persistent dH once per head before the reverse scan.
+    AscendC::Duplicate(kernel.template KdaUB<float>(30, 32 * 1024), 0.0f, 8192);
     AscendC::Duplicate(kernel.template KdaUB<bfloat16_t>(kernel.dhu_state, 16 * 1024),
                        static_cast<bfloat16_t>(0), 8192);
     if (kernel.dhu_state_auto_unroll_id_1 != kernel.dhu_state) {
