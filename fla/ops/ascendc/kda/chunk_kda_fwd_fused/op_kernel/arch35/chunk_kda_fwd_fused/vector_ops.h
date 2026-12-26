@@ -31,6 +31,43 @@ protected:
         head.template vec_iter_half<Final, Half, Quarter>(Ptr(state), Ptr(delta0), Ptr(delta1), Ptr(gamma));
     }
 
+    // Read both column stripes before overwriting the tile. Akk's bottom quadrants
+    // stay contiguous for Cube, which finishes the lower-left inverse.
+    template <bool Inverse>
+    __aicore__ inline void PackScore(__ubuf__ void *address)
+    {
+        auto data = (__ubuf__ bfloat16_t *)address;
+        __VEC_SCOPE__
+        {
+            MaskReg all = CreateMask<bfloat16_t, MaskPattern::ALL>();
+            RegTensor<bfloat16_t> a, b, c, d, e, f, g, h;
+            DataCopy(a, data + 0);
+            DataCopy(b, data + 128);
+            DataCopy(c, data + 256);
+            DataCopy(d, data + 384);
+            DataCopy(e, data + 512);
+            DataCopy(f, data + 640);
+            if constexpr (!Inverse) {
+                DataCopy(g, data + 768);
+                DataCopy(h, data + 896);
+            }
+            LocalMemBar<MemType::VEC_LOAD, MemType::VEC_STORE>();
+            DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 0, a, 2, all);
+            DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 16, e, 2, all);
+            DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 256, b, 2, all);
+            DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 272, f, 2, all);
+            if constexpr (Inverse) {
+                DataCopy(data + 512, c, all);
+                DataCopy(data + 640, d, all);
+            } else {
+                DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 512, c, 2, all);
+                DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 528, g, 2, all);
+                DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 768, d, 2, all);
+                DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(data + 784, h, 2, all);
+            }
+        }
+    }
+
     __aicore__ inline void vec_tril(Head &head, uint32_t mqk_ub, uint32_t l_ub, uint32_t kdki_ub, uint32_t qdki_ub,
                                     uint32_t beta2_ub)
     {
@@ -40,6 +77,7 @@ protected:
         auto qdki_ub_addr = Ptr(qdki_ub);
         auto beta_ub_addr = Ptr(beta2_ub);
         head.vec_tril(mqk_ub_addr, l_ub_addr, kdki_ub_addr, qdki_ub_addr, beta_ub_addr);
+        PackScore<false>(mqk_ub_addr);
     }
 
     __aicore__ inline void vec_tril_inv(Head &head, uint32_t m_ub, uint32_t l_ub)
@@ -51,6 +89,7 @@ protected:
         head.vec_tril_inv(m_ub_addr, l_ub_addr);
         head.vec_tril_cast(m_ub_addr, l_ub_addr);
         head.vec_tril_inv(m2_ub_addr, l2_ub_addr);
+        PackScore<true>(m_ub_addr);
     }
 
     template <int Slot>

@@ -90,7 +90,8 @@ public:
                 Cast<bfloat16_t, float, f2bfZero>(lo, even, all);
                 Cast<bfloat16_t, float, f2bfOne>(hi, odd, all);
                 Or((RegTensor<uint16_t> &)packed, (RegTensor<uint16_t> &)lo, (RegTensor<uint16_t> &)hi, all);
-                DataCopy(output + i * 128, packed, all);
+                DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                    output + (i % 8) * 1024 + (i / 8) * 16, packed, 8, all);
             }
         }
     }
@@ -632,7 +633,7 @@ public:
                 Mul(queryBEven, queryBEven, queryBNorm, preg_all);
                 Mul(queryBOdd, queryBOdd, queryBNorm, preg_all);
                 // Reuse consumed odd channels for normalized ND rows before applying the gates.
-                if (saveQuery) {
+                {
                     RegTensor<bfloat16_t> lo, hi, norm;
                     Cast<bfloat16_t, float, f2bfZero>(lo, queryAEven, preg_all);
                     Cast<bfloat16_t, float, f2bfOne>(hi, queryAOdd, preg_all);
@@ -776,28 +777,44 @@ public:
                 DataCopy((__ubuf__ float *)g_ub[id] + (i + 16) * 128 + 64, vreg_gg2, preg_all);
             }
         }
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(id);
+    }
+
+    template <uint32_t id>
+    __aicore__ inline void ExportPrepared(__ubuf__ void *qOdd, __ubuf__ void *kOdd)
+    {
+        ExportNormalized<id>(qOdd, kOdd);
+        ExportGated<id>();
+    }
+
+    template <uint32_t id>
+    __aicore__ inline void ExportNormalized(__ubuf__ void *qOdd, __ubuf__ void *kOdd)
+    {
+        const uint32_t rows = ValidRows(prepareRow, 32);
+        if (rows && saveQuery) {
+            const uint64_t qRow = queryRow + prepareRow;
+            StoreRows<bfloat16_t>(outputs.qHat, qRow * 128, qOdd, rows * 128);
+            StoreRows<bfloat16_t>(outputs.kHat, qRow * 128, kOdd, rows * 128);
+            StoreRows<float>(outputs.qRstd, qRow, tmp_ub[id], rows);
+            StoreRows<float>(outputs.kRstd, qRow, (__ubuf__ float *)tmp_ub[id] + 64, rows);
+        }
+    }
+
+    template <uint32_t id>
+    __aicore__ inline void ExportGated()
+    {
         const uint32_t rows = ValidRows(prepareRow, 32);
         if (rows) {
             const uint64_t vRow = valueRow + prepareRow;
-            const uint64_t qRow = queryRow + prepareRow;
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(4);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(4);
             StoreRows<float>(outputs.gk, vRow * 128, g_ub[id], rows * 128);
             StoreRows<bfloat16_t>(outputs.qg, vRow * 128, q_ub[id], rows * 128);
             StoreRows<bfloat16_t>(outputs.kg, vRow * 128, k_ub[id], rows * 128);
             if (saveBeta) {
                 StoreRows<float>(outputs.betaEff, vRow, b_ub[id], rows);
             }
-            if (saveQuery) {
-                StoreRows<bfloat16_t>(outputs.qHat, qRow * 128, qOdd, rows * 128);
-                StoreRows<bfloat16_t>(outputs.kHat, qRow * 128, kOdd, rows * 128);
-                StoreRows<float>(outputs.qRstd, qRow, tmp_ub[id], rows);
-                StoreRows<float>(outputs.kRstd, qRow, (__ubuf__ float *)tmp_ub[id] + 64, rows);
-            }
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(4);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(4);
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(id);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(id);
         }
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(id);
     }
     __aicore__ inline void vec_tril(__ubuf__ void *mqk_ub, __ubuf__ void *l_ub, __ubuf__ void *kdki_ub,
                                     __ubuf__ void *qdki_ub, __ubuf__ void *beta_ub)
@@ -1656,12 +1673,12 @@ public:
                            (RegTensor<uint16_t> &)vreg_s12, preg_all);
                         Or((RegTensor<uint16_t> &)vreg_s2, (RegTensor<uint16_t> &)vreg_s21,
                            (RegTensor<uint16_t> &)vreg_s22, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 0 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16,
-                                 vreg_s1, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 0 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16 + 128,
-                                 vreg_s2, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 0 + i) * 16 +
+                                (j * 16 + 0) * 128, vreg_s1, 8, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 0 + i) * 16 +
+                                (j * 16 + 8) * 128, vreg_s2, 8, preg_all);
                     }
                 }
                 #pragma unroll 1
@@ -1713,12 +1730,12 @@ public:
                            (RegTensor<uint16_t> &)vreg_s12, preg_all);
                         Or((RegTensor<uint16_t> &)vreg_s2, (RegTensor<uint16_t> &)vreg_s21,
                            (RegTensor<uint16_t> &)vreg_s22, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 1 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16,
-                                 vreg_s1, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 1 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16 + 128,
-                                 vreg_s2, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 2 + i) * 16 +
+                                (j * 16 + 0) * 128, vreg_s1, 8, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 2 + i) * 16 +
+                                (j * 16 + 8) * 128, vreg_s2, 8, preg_all);
                     }
                 }
             }
@@ -1775,12 +1792,12 @@ public:
                            (RegTensor<uint16_t> &)vreg_s12, preg_all);
                         Or((RegTensor<uint16_t> &)vreg_s2, (RegTensor<uint16_t> &)vreg_s21,
                            (RegTensor<uint16_t> &)vreg_s22, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 0 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16,
-                                 vreg_s1, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 0 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16 + 128,
-                                 vreg_s2, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 0 + i) * 16 +
+                                (j * 16 + 0) * 128, vreg_s1, 8, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 0 + i) * 16 +
+                                (j * 16 + 8) * 128, vreg_s2, 8, preg_all);
                     }
                 }
             }
@@ -1837,12 +1854,12 @@ public:
                            (RegTensor<uint16_t> &)vreg_s12, preg_all);
                         Or((RegTensor<uint16_t> &)vreg_s2, (RegTensor<uint16_t> &)vreg_s21,
                            (RegTensor<uint16_t> &)vreg_s22, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 1 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16,
-                                 vreg_s1, preg_all);
-                        DataCopy((__ubuf__ bfloat16_t *)s_ub + part_id * 64 * 64 + 1 * 64 * 32 + i * 64 * 16 +
-                                     j * 16 * 16 + 128,
-                                 vreg_s2, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 2 + i) * 16 +
+                                (j * 16 + 0) * 128, vreg_s1, 8, preg_all);
+                        DataCopy<bfloat16_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY>(
+                            (__ubuf__ bfloat16_t *)s_ub + (part_id * 4 + 2 + i) * 16 +
+                                (j * 16 + 8) * 128, vreg_s2, 8, preg_all);
                     }
                 }
             }

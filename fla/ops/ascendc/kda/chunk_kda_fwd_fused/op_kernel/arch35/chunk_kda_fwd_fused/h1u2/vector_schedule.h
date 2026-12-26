@@ -235,14 +235,22 @@ public:
             // Prepare the next block while Cube computes the state update for the previous block.
             vec_prepare_qdkd_kikr<0>(kdaImp0, qd_ub_h0, kd_ub_h0, kd2_ub_h0, qd2_ub_h0, ki_ub_h0, kr_ub_h0,
                                      gamma_pre_ub_h0, qn_ub_h0, kn_ub_h0);
-            if (iter + 1 < steps) {
-                kdaImp0.Prefetch<0>(iter + 1);
-            }
         }
         AscendC::Mutex::Unlock<PIPE_V>(qd2_ub_h0);
         AscendC::Mutex::Unlock<PIPE_V>(kd_ub_h0);
         AscendC::Mutex::Unlock<PIPE_V>(qn_ub_h0);
         AscendC::Mutex::Unlock<PIPE_V>(kn_ub_h0);
+        if constexpr (phase != Drain) {
+            // Transfer the two snapshot slots to MTE3. Only input reuse waits for GM completion.
+            AscendC::Mutex::Lock<PIPE_MTE3>(qn_ub_h0);
+            AscendC::Mutex::Lock<PIPE_MTE3>(kn_ub_h0);
+            kdaImp0.ExportPrepared<0>(Ptr(qn_ub_h0), Ptr(kn_ub_h0));
+            AscendC::Mutex::Unlock<PIPE_MTE3>(kn_ub_h0);
+            AscendC::Mutex::Unlock<PIPE_MTE3>(qn_ub_h0);
+            if (iter + 1 < steps) {
+                kdaImp0.Prefetch<0>(iter + 1);
+            }
+        }
         AscendC::Mutex::Unlock<PIPE_V>(gamma_pre_ub_h0);
         AscendC::Mutex::Unlock<PIPE_V>(qd_ub_h0);
         if constexpr (phase != Drain) {
@@ -587,9 +595,6 @@ public:
         if constexpr (phase != Drain) {
             vec_prepare_qdkd_kikr<1>(kdaImp1, qd_ub_h1, kd_ub_h1, kd2_ub_h1, qd2_ub_h1, ki_ub_h1, kr_ub_h1,
                                      gamma_pre_ub_h1, qn_ub_h1, kn_ub_h1);
-            if (iter + 1 < steps) {
-                kdaImp1.Prefetch<1>(iter + 1);
-            }
         }
         AscendC::Mutex::Unlock<PIPE_V>(ki_ub_h1);
         AscendC::Mutex::Unlock<PIPE_V>(qn_ub_h1);
@@ -603,6 +608,17 @@ public:
         AscendC::Mutex::Unlock<PIPE_V>(gamma_pre_ub_h1);
         AscendC::Mutex::Unlock<PIPE_V>(kd_ub_h1);
         AscendC::Mutex::Unlock<PIPE_V>(kn_ub_h1);
+        if constexpr (phase != Drain) {
+            // Transfer the two snapshot slots to MTE3. Only input reuse waits for GM completion.
+            AscendC::Mutex::Lock<PIPE_MTE3>(qn_ub_h1);
+            AscendC::Mutex::Lock<PIPE_MTE3>(kn_ub_h1);
+            kdaImp1.ExportPrepared<1>(Ptr(qn_ub_h1), Ptr(kn_ub_h1));
+            AscendC::Mutex::Unlock<PIPE_MTE3>(kn_ub_h1);
+            AscendC::Mutex::Unlock<PIPE_MTE3>(qn_ub_h1);
+            if (iter + 1 < steps) {
+                kdaImp1.Prefetch<1>(iter + 1);
+            }
+        }
         if constexpr (phase != Drain) {
             Wait<PIPE_MTE3, MTE1toMTE3_L1Release>();
             Wait<PIPE_MTE3, MTE1toMTE3_L1Release>();
